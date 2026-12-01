@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spectrochempy-kinetics"
+version = "0.0.1.dev0"
+description = "Kinetic simulation and reactor modelling plugin for SpectroChemPy (experimental)"
+requires-python = ">=3.11"
+readme = "README.md"
+license = {file = "LICENSE"}
+dependencies = [
+    "spectrochempy>=1.4.0,<2",
+    "numpy",
+    "scipy",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.entry-points."spectrochempy.plugins"]
+kinetics = "spectrochempy_kinetics:KineticsPlugin"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
