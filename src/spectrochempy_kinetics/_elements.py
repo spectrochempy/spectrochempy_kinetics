@@ -64,8 +64,8 @@ class TransferLine:
             if self.temperature is None
             else magnitude(self.temperature, "K", "temperature")
         )
-        if self._temperature <= 0:
-            msg = "temperature must be > 0 K"
+        if not np.isfinite(self._temperature) or self._temperature <= 0:
+            msg = "temperature must be finite and > 0 K"
             raise ValueError(msg)
 
     def _tanks(self, feed):
@@ -101,8 +101,8 @@ class CSTRSeries:
         self.n = _check_n(self.n, "CSTRSeries")
         self._volume = nonnegative(self.volume, "m^3", "volume")
         self._temperature = magnitude(self.temperature, "K", "temperature")
-        if self._temperature <= 0:
-            msg = "temperature must be > 0 K"
+        if not np.isfinite(self._temperature) or self._temperature <= 0:
+            msg = "temperature must be finite and > 0 K"
             raise ValueError(msg)
 
     def _tanks(self, feed):

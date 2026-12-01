@@ -58,8 +58,12 @@ class Feed:
                 for c in compositions
             ]
         )
-        if np.any(values < 0) or np.any(values.sum(axis=1) > 1 + 1e-12):
-            msg = "mole fractions must be >= 0 and sum to at most 1 in each segment"
+        if (
+            not np.all(np.isfinite(values))
+            or np.any(values < 0)
+            or np.any(values.sum(axis=1) > 1 + 1e-12)
+        ):
+            msg = "mole fractions must be finite, >= 0 and sum to at most 1 in each segment"
             raise ValueError(msg)
         self.species = species
         self.times = times
@@ -73,6 +77,12 @@ class Feed:
             if reference_temperature is None
             else magnitude(reference_temperature, "K", "reference_temperature")
         )
+        if (
+            not np.isfinite(self.reference_temperature)
+            or self.reference_temperature <= 0
+        ):
+            msg = "reference_temperature must be finite and > 0 K"
+            raise ValueError(msg)
 
     def __repr__(self):
         return (

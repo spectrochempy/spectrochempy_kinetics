@@ -46,6 +46,8 @@ def propagate(rates, feed, delay, t_out, x0):
     cache = {}
 
     def step(dt):
+        # Steps closer than 5e-10 s share one matrix: the error, about
+        # rate * 5e-10 * |x - u|, is negligible at realistic residence times.
         key = round(dt, 9)
         E = cache.get(key)
         if E is None:

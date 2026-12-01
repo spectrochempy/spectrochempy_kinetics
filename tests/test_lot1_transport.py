@@ -315,3 +315,128 @@ def test_square_feed():
 
 def test_plugin_namespace():
     assert scp.kinetics.Setup is Setup
+
+
+# ------------------------------------------------------------------ independent ODE reference
+def _chain_rhs(rates, source):
+    rates = np.asarray(rates)
+
+    def rhs(t, y):
+        x = y.reshape(len(rates), -1)
+        upstream = np.vstack([source(t)[None, :], x[:-1]])
+        return (rates[:, None] * (upstream - x)).ravel()
+
+    return rhs
+
+
+def _solve_piecewise(rates, source, breaks, t0, t1, x0):
+    """Dense solve_ivp solution of a tank chain, restarted at each break."""
+    from scipy.integrate import solve_ivp
+
+    edges = np.unique(np.concatenate([[t0, t1], [b for b in breaks if t0 < b < t1]]))
+    y = np.tile(x0, len(rates))
+    pieces = []
+    for a, b in zip(edges[:-1], edges[1:], strict=True):
+        sol = solve_ivp(
+            _chain_rhs(rates, source),
+            (a, b),
+            y,
+            method="DOP853",
+            rtol=1e-12,
+            atol=1e-16,
+            dense_output=True,
+        )
+        pieces.append((a, b, sol.sol))
+        y = sol.y[:, -1]
+
+    def evaluate(t):
+        for a, b, f in pieces:
+            if a <= t <= b:
+                return f(t).reshape(len(rates), -1)
+        raise ValueError(t)
+
+    return evaluate
+
+
+def test_rig_matches_serial_ode_reference():
+    # non-zero start, explicit initial state, two species, tanks everywhere
+    feed = Feed(
+        [0.0, 10.0, 40.0, 70.0],
+        [
+            {"A": 0.0, "B": 0.01},
+            {"A": 2e-3, "B": 0.0},
+            {"A": 5e-4},
+            {"A": 1e-3, "B": 0.02},
+        ],
+        FLOW,
+    )
+    inlet = TransferLine(Q_(0.6, "mL"), 2, Q_(1.5, "s"))
+    reactor = CSTRSeries(3, Q_(0.9, "mL"), Q_(360, "K"))
+    det = Detector(
+        TransferLine(Q_(0.4, "mL"), 2, Q_(4.0, "s"), Q_(320, "K")),
+        cell_volume=Q_(0.8, "mL"),
+        cell_temperature=Q_(330, "K"),
+    )
+    probe = BedProbe([1, 2, 3])
+    t = np.linspace(3.0, 120.0, 118)
+    x0 = np.array([1e-3, 5e-3])
+    res = Setup(feed, reactor, inlet, probe, {"d": det}).simulate(
+        t, initial={"A": 1e-3, "B": 5e-3}
+    )
+
+    t0, d_in, d_l = t[0], 1.5, 4.0
+    up_rates = inlet._tanks(feed) + reactor._tanks(feed)
+
+    def s1(tt):
+        return x0 if tt < t0 + d_in else feed(tt - d_in)[0]
+
+    up = _solve_piecewise(
+        up_rates, s1, [t0 + d_in, *(feed.breakpoints + d_in)], t0, t[-1], x0
+    )
+    X = np.array([up(tt) for tt in t])
+    np.testing.assert_allclose(res.outlet.data, X[:, -1], atol=1e-12)
+    expected_probe = np.average(
+        X[:, 2:], axis=1, weights=[1, 2, 3]
+    )  # skips 2 inlet tanks
+    np.testing.assert_allclose(res.probe.data, expected_probe, atol=1e-12)
+
+    down_rates = det.line._tanks(feed) + det._cell._tanks(feed)
+
+    def s2(tt):
+        return x0 if tt < t0 + d_l else up(tt - d_l)[-1]
+
+    breaks2 = [t0 + d_l, t0 + d_in + d_l, *(feed.breakpoints + d_in + d_l)]
+    down = _solve_piecewise(down_rates, s2, breaks2, t0, t[-1], x0)
+    Y = np.array([down(tt) for tt in t])
+    np.testing.assert_allclose(res.detectors["d"].inlet.data, Y[:, -2], atol=1e-11)
+    np.testing.assert_allclose(res.detectors["d"].cell.data, Y[:, -1], atol=1e-11)
+    t_inj = np.array([17.3, 55.55, 101.0])
+    np.testing.assert_allclose(
+        res.detectors["d"].at(t_inj).data,
+        np.array([down(tt)[-2] for tt in t_inj]),
+        atol=1e-11,
+    )
+
+
+def test_unitless_coord_is_read_as_seconds():
+    setup = Setup(step_feed(), CSTR(Q_(1, "mL"), 300.0))
+    a = setup.simulate(scp.Coord(np.linspace(0, 120, 9))).outlet.data
+    b = setup.simulate(np.linspace(0, 120, 9)).outlet.data
+    np.testing.assert_allclose(a, b, atol=1e-15)
+
+
+@pytest.mark.parametrize("ref", [0, -5, np.nan])
+def test_bad_reference_temperature(ref):
+    with pytest.raises(ValueError, match="reference_temperature"):
+        Feed.constant({"A": 0.1}, FLOW, reference_temperature=ref)
+
+
+def test_nan_inputs_are_rejected():
+    with pytest.raises(ValueError, match="finite"):
+        Feed.constant({"A": np.nan}, FLOW)
+    with pytest.raises(ValueError, match="finite and > 0 K"):
+        CSTR(Q_(1, "mL"), np.nan)
+    with pytest.raises(ValueError, match="finite and > 0 K"):
+        TransferLine(Q_(1, "mL"), temperature=np.nan)
+    with pytest.raises(ValueError, match="finite and > 0 K"):
+        Detector(cell_volume=Q_(1, "mL"), cell_temperature=np.nan)

@@ -4,9 +4,10 @@ Experimental prototype of the reactor-model plugin described in the
 SpectroChemPy maintainer RFC *Kinetic simulation and reactor models*
 (status `PROPOSED`). Lot 1 covers inert transport only: no mechanism.
 
-All public names are provisional and not yet approved.
+All public names are provisional and not yet approved. Bare numbers are read as SI, so a bare temperature is in kelvin: prefer `Quantity(90, "degC")`.
 
 ```python
+import numpy as np
 import spectrochempy as scp
 
 kin = scp.kinetics
@@ -22,7 +23,7 @@ setup = kin.Setup(
     detectors={"gas_cell": kin.Detector(kin.TransferLine(Q_(0.05, "mL"), 3, Q_(2.7, "s")),
                                         cell_volume=Q_(1.1, "mL"))},
 )
-res = setup.simulate(t)
+res = setup.simulate(Q_(np.arange(0, 6 * 600.11, 1.0), "s"))
 res.outlet, res.probe, res.detectors["gas_cell"].inlet, res.detectors["gas_cell"].cell
 ```
 

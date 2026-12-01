@@ -192,7 +192,9 @@ class Setup:
         initial : "steady" or dict, default "steady"
             Composition held by the whole rig (tanks and pure delays) at
             ``t[0]``. ``"steady"`` uses the feed composition at ``t[0]``; a
-            dict gives mole fractions (missing species are 0).
+            dict gives mole fractions (missing species are 0). Feed switches
+            before ``t[0]`` are ignored: for a periodic feed, start ``t`` a few
+            cycles early or discard the first cycles.
 
         Returns
         -------
