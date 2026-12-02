@@ -8,8 +8,10 @@ from dataclasses import field
 import numpy as np
 
 from ._units import DEFAULT_LINE_TEMPERATURE
+from ._units import is_sequence
 from ._units import magnitude
 from ._units import nonnegative
+from ._units import nonnegative_array
 
 
 def _check_n(n, owner):
@@ -75,38 +77,105 @@ class TransferLine:
 @dataclass
 class CSTRSeries:
     """
-    Reactor modelled as `n` equal stirred tanks in series.
+    Reactor modelled as stirred tanks in series.
+
+    The tank volumes can be given in three ways:
+
+    - ``CSTRSeries(n, volume, temperature)``: `n` equal tanks sharing the
+      total `volume`;
+    - ``CSTRSeries(volume=[v1, v2, ...], temperature=T)``: one volume per
+      tank;
+    - ``CSTRSeries(volume=V, fractions=[f1, f2, ...], temperature=T)``: the
+      total `volume` split in proportion to `fractions` (only relative values
+      matter).
 
     Parameters
     ----------
-    n : int
-        Number of tanks.
-    volume : Quantity
-        Total gas volume of the reactor (m3 if no units).
+    n : int, optional
+        Number of tanks. Inferred from `volume` or `fractions` when they are
+        sequences; if given as well, it must match their length.
+    volume : Quantity or sequence of Quantity
+        Total gas volume of the reactor, or one volume per tank (m3 if no
+        units).
     temperature : Quantity
         Reactor temperature (K if no units).
     mechanism : None
         Reserved. ``None`` is an empty reactor; mechanisms come in a later lot.
+    fractions : array-like, optional
+        One positive share of the total `volume` per tank. Not allowed with a
+        sequence of volumes.
+
+    Notes
+    -----
+    A total volume of 0 with equal tanks gives no tank at all (the reactor
+    is a pure pass-through). With per-tank volumes or fractions, every tank
+    must have a volume > 0.
     """
 
-    n: int
-    volume: object
-    temperature: object
+    n: int = None
+    volume: object = None
+    temperature: object = None
     mechanism: object = None
+    fractions: object = None
 
     def __post_init__(self):
         if self.mechanism is not None:
             msg = "reaction mechanisms are not available yet (planned for lot 2)"
             raise NotImplementedError(msg)
-        self.n = _check_n(self.n, "CSTRSeries")
-        self._volume = nonnegative(self.volume, "m^3", "volume")
+        if self.volume is None:
+            msg = "CSTRSeries: volume is required"
+            raise TypeError(msg)
+        if self.temperature is None:
+            msg = "CSTRSeries: temperature is required"
+            raise TypeError(msg)
         self._temperature = magnitude(self.temperature, "K", "temperature")
         if not np.isfinite(self._temperature) or self._temperature <= 0:
             msg = "temperature must be finite and > 0 K"
             raise ValueError(msg)
+        self._volumes = self._resolve_volumes()
+        self.n = len(self._volumes) if self._volumes.size else self.n
+        self._volume = float(self._volumes.sum())
+
+    def _resolve_volumes(self):
+        n = None if self.n is None else _check_n(self.n, "CSTRSeries")
+        if is_sequence(self.volume):
+            if self.fractions is not None:
+                msg = "CSTRSeries: give either a list of volumes or fractions, not both"
+                raise ValueError(msg)
+            volumes = nonnegative_array(self.volume, "m^3", "volume")
+            shares = volumes
+            label = "volumes"
+        else:
+            total = nonnegative(self.volume, "m^3", "volume")
+            if self.fractions is None:
+                if n is None:
+                    msg = (
+                        "CSTRSeries: give the number of tanks n, a list of volumes "
+                        "or fractions"
+                    )
+                    raise TypeError(msg)
+                return np.full(n, total / n) if total > 0 else np.array([])
+            shares = nonnegative_array(self.fractions, "", "fractions")
+            volumes = total * shares / shares.sum() if shares.sum() > 0 else shares
+            label = "fractions"
+        if n is not None and len(shares) != n:
+            msg = f"CSTRSeries: n={n} but {len(shares)} {label}"
+            raise ValueError(msg)
+        if np.any(shares <= 0) or np.any(volumes <= 0):
+            msg = f"CSTRSeries: every tank needs a volume > 0 (check the {label})"
+            raise ValueError(msg)
+        return volumes
+
+    @property
+    def volumes(self):
+        """Volume of each tank, as a ``Quantity`` in mL."""
+        from spectrochempy import Quantity
+
+        return Quantity(self._volumes * 1e6, "mL")
 
     def _tanks(self, feed):
-        return _tank_rates(feed, self._volume, self.n, self._temperature)
+        q = feed.actual_flow(self._temperature)
+        return [q / v for v in self._volumes]
 
 
 class CSTR(CSTRSeries):

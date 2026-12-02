@@ -39,6 +39,48 @@ def nonnegative(value, unit, name):
     return m
 
 
+def nonnegative_array(value, unit, name):
+    """
+    1D float array of magnitudes in `unit`, checked finite and >= 0.
+
+    Accepts a pint ``Quantity`` array, a sequence of ``Quantity`` or bare
+    numbers (read as SI `unit`).
+    """
+    if hasattr(value, "to"):
+        values = magnitude_array(value, unit, name)
+    else:
+        values = np.array(
+            [
+                magnitude(v, unit, name)
+                for v in np.ravel(np.asarray(value, dtype=object))
+            ],
+            dtype=float,
+        )
+    if values.ndim != 1 or values.size == 0:
+        msg = f"{name} must be a non-empty 1D sequence, got {value!r}"
+        raise ValueError(msg)
+    if not np.all(np.isfinite(values)) or np.any(values < 0):
+        msg = f"{name} must be finite and >= 0, got {value!r}"
+        raise ValueError(msg)
+    return values
+
+
+def magnitude_array(value, unit, name):
+    """Magnitudes of a pint ``Quantity`` array converted to `unit`."""
+    try:
+        return np.atleast_1d(np.asarray(value.to(unit).m, dtype=float))
+    except Exception as exc:  # pint DimensionalityError, UndefinedUnitError
+        msg = f"{name}: cannot convert {value!r} to {unit}"
+        raise ValueError(msg) from exc
+
+
+def is_sequence(value):
+    """True for a list, tuple, array or array-valued ``Quantity``."""
+    if isinstance(value, (list, tuple)):
+        return True
+    return np.ndim(getattr(value, "m", value)) > 0
+
+
 def time_array(t):
     """
     Return output times as a 1D float array in seconds.
