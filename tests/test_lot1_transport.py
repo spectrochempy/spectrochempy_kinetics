@@ -440,3 +440,173 @@ def test_nan_inputs_are_rejected():
         TransferLine(Q_(1, "mL"), temperature=np.nan)
     with pytest.raises(ValueError, match="finite and > 0 K"):
         Detector(cell_volume=Q_(1, "mL"), cell_temperature=np.nan)
+
+
+# --------------------------------------------------------------- tank volumes
+SANDWICH_ML = [0.0116, 0.0212, 0.0267, 0.0294, 0.0306, 0.0306, 0.0294, 0.0267, 0.0328]
+
+
+def test_cstrseries_equal_tanks_unchanged():
+    reactor = CSTRSeries(4, Q_(2.0, "mL"), 300.0)
+    assert reactor.n == 4
+    np.testing.assert_allclose(reactor.volumes.to("mL").m, [0.5] * 4)
+
+
+@pytest.mark.parametrize(
+    "volume",
+    [
+        Q_(SANDWICH_ML, "mL"),
+        [Q_(v, "mL") for v in SANDWICH_ML],
+        [v * 1e-6 for v in SANDWICH_ML],  # bare numbers are m3
+    ],
+)
+def test_cstrseries_list_of_volumes(volume):
+    reactor = CSTRSeries(volume=volume, temperature=Q_(90, "degC"))
+    assert reactor.n == 9
+    np.testing.assert_allclose(reactor.volumes.to("mL").m, SANDWICH_ML)
+
+
+def test_cstrseries_fractions_of_total():
+    reactor = CSTRSeries(volume=Q_(3, "mL"), fractions=[1, 2, 3], temperature=300.0)
+    assert reactor.n == 3
+    np.testing.assert_allclose(reactor.volumes.to("mL").m, [0.5, 1.0, 1.5])
+    same = CSTRSeries(3, Q_(3, "mL"), 300.0, fractions=[0.1, 0.2, 0.3])
+    np.testing.assert_allclose(same.volumes.m, reactor.volumes.m)
+
+
+def test_cstrseries_equal_fractions_match_equal_tanks():
+    t = np.linspace(0, 20, 81)
+    equal = Setup(step_feed(), CSTRSeries(3, Q_(1, "mL"), 300.0)).simulate(t)
+    shares = Setup(
+        step_feed(),
+        CSTRSeries(volume=Q_(1, "mL"), fractions=[2, 2, 2], temperature=300.0),
+    ).simulate(t)
+    np.testing.assert_allclose(shares.outlet.data, equal.outlet.data)
+
+
+def test_cstrseries_unequal_tanks_match_ode():
+    """Unequal tanks against an independent ODE solution of the same series.
+
+    The outlet of a linear series does not depend on the tank order, so the
+    probe (non-uniform weights) and every tank are checked as well.
+    """
+    from scipy.integrate import solve_ivp
+
+    volumes_ml = np.array([0.2, 0.5, 0.3])
+    weights = np.array([1.0, 2.0, 5.0])
+    temperature = 350.0
+    feed = step_feed(t_step=2.0)
+    reactor = CSTRSeries(volume=Q_(volumes_ml, "mL"), temperature=temperature)
+    t = np.linspace(0, 10, 41)
+    result = Setup(feed, reactor, probe=BedProbe(weights)).simulate(t)
+    rates = feed.actual_flow(temperature) / (volumes_ml * 1e-6)
+
+    def rhs(time, x):
+        inlet = np.concatenate([[feed(np.array([time]))[0, 0]], x[:-1]])
+        return rates * (inlet - x)
+
+    ref = solve_ivp(
+        rhs, (0, 10), np.zeros(3), t_eval=t, rtol=1e-10, atol=1e-12, max_step=0.01
+    )
+    np.testing.assert_allclose(result.outlet.data[:, 0], ref.y[-1], atol=1e-6)
+    probe_ref = ref.y.T @ weights / weights.sum()
+    np.testing.assert_allclose(result.probe.data[:, 0], probe_ref, atol=1e-6)
+
+    reversed_reactor = CSTRSeries(
+        volume=Q_(volumes_ml[::-1], "mL"), temperature=temperature
+    )
+    reversed_result = Setup(feed, reversed_reactor, probe=BedProbe(weights)).simulate(t)
+    np.testing.assert_allclose(
+        reversed_result.outlet.data, result.outlet.data, atol=1e-9
+    )
+    change = np.abs(reversed_result.probe.data - result.probe.data).max()
+    assert change > 0.01 * result.probe.data.max()
+
+
+def test_cstrseries_n_stays_an_int():
+    assert type(CSTRSeries(3.0, 0, 300.0).n) is int
+    assert type(CSTRSeries(np.int64(3), Q_(1, "mL"), 300.0).n) is int
+    assert type(CSTRSeries(volume=Q_([1, 2], "mL"), temperature=300.0).n) is int
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "match"),
+    [
+        ({"volume": Q_(1, "mL"), "temperature": 300.0}, TypeError, "number of tanks"),
+        ({"n": 3, "temperature": 300.0}, TypeError, "volume is required"),
+        ({"n": 3, "volume": Q_(1, "mL")}, TypeError, "temperature is required"),
+        (
+            {"n": 2, "volume": Q_([1, 2, 3], "mL"), "temperature": 300.0},
+            ValueError,
+            "n=2 but 3 volumes",
+        ),
+        (
+            {"volume": Q_([1, 2], "mL"), "fractions": [1, 1], "temperature": 300.0},
+            ValueError,
+            "not both",
+        ),
+        (
+            {"volume": Q_([1, 0], "mL"), "temperature": 300.0},
+            ValueError,
+            r"volumes at index \[1\]",
+        ),
+        ({"volume": Q_([1, -1], "mL"), "temperature": 300.0}, ValueError, ">= 0"),
+        ({"volume": Q_([1, np.nan], "mL"), "temperature": 300.0}, ValueError, ">= 0"),
+        ({"volume": Q_([1, 2], "s"), "temperature": 300.0}, ValueError, "convert"),
+        ({"volume": [], "temperature": 300.0}, ValueError, "non-empty 1D"),
+        (
+            {"volume": [[1e-6, 2e-6], [3e-6, 4e-6]], "temperature": 300.0},
+            ValueError,
+            "non-empty 1D",
+        ),
+        (
+            {"volume": Q_([[1, 2], [3, 4]], "mL"), "temperature": 300.0},
+            ValueError,
+            "non-empty 1D",
+        ),
+        (
+            {"volume": Q_(1, "mL"), "fractions": [1, 0], "temperature": 300.0},
+            ValueError,
+            r"fractions at index \[1\]",
+        ),
+        (
+            {"volume": Q_(1, "mL"), "fractions": [1, -1], "temperature": 300.0},
+            ValueError,
+            ">= 0",
+        ),
+        (
+            {"volume": Q_(1, "mL"), "fractions": 3, "temperature": 300.0},
+            TypeError,
+            "must be a sequence",
+        ),
+        (
+            {"volume": 0, "fractions": [1, 1], "temperature": 300.0},
+            ValueError,
+            "total volume must be > 0",
+        ),
+        (
+            {"n": 3, "volume": Q_(1, "mL"), "fractions": [1, 1], "temperature": 300.0},
+            ValueError,
+            "n=3 but 2 fractions",
+        ),
+    ],
+)
+def test_cstrseries_invalid_volumes(kwargs, error, match):
+    with pytest.raises(error, match=match):
+        CSTRSeries(**kwargs)
+
+
+def test_cstr_rejects_several_volumes():
+    with pytest.raises(ValueError, match="use CSTRSeries"):
+        CSTR(Q_([1, 2], "mL"), 300.0)
+
+
+def test_bedprobe_weights_with_unequal_tanks():
+    reactor = CSTRSeries(volume=Q_([0.1, 0.4], "mL"), temperature=300.0)
+    t = np.linspace(0, 5, 21)
+    res = Setup(
+        step_feed(t_step=1.0), reactor, probe=BedProbe(reactor.volumes.m)
+    ).simulate(t)
+    assert res.probe.shape == (21, 1)
+    with pytest.raises(ValueError, match="2 reactor tanks"):
+        Setup(step_feed(), reactor, probe=BedProbe([1, 1, 1])).simulate(t)

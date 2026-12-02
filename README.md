@@ -35,6 +35,11 @@ The tests and the example use synthetic data only.
   the feed composition at `t[0]`. `initial={...}` gives another composition.
   Holding the delays too keeps the detector shortcut (delays commuting with
   tanks) exact.
+- `CSTRSeries` volumes: `CSTRSeries(n, V, T)` gives `n` equal tanks;
+  `CSTRSeries(volume=[v1, v2, ...], temperature=T)` one volume per tank
+  (e.g. from the cell geometry); `CSTRSeries(volume=V, fractions=[...],
+  temperature=T)` splits `V` in proportion to the fractions. `.volumes`
+  returns the tank volumes in mL.
 - `BedProbe` returns the composition seen, `sum(w x) / sum(w)`; weights are
   relative. Pure spectra come later.
 - `DetectorResult` has `.inlet`, `.cell` and `.at(t, where=...)`, computed
@@ -55,4 +60,4 @@ The tests and the example use synthetic data only.
 
 ## Tests
 
-    python -m pytest tests     # 35 tests, synthetic cases only
+    python -m pytest tests     # synthetic cases only
