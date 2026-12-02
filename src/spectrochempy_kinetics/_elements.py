@@ -94,9 +94,10 @@ class CSTRSeries:
     n : int, optional
         Number of tanks. Inferred from `volume` or `fractions` when they are
         sequences; if given as well, it must match their length.
-    volume : Quantity or sequence of Quantity
-        Total gas volume of the reactor, or one volume per tank (m3 if no
-        units).
+    volume : Quantity or sequence
+        Total gas volume of the reactor, or one volume per tank: a
+        ``Quantity`` array, a list of ``Quantity`` or bare numbers. Bare
+        numbers are in m3, also in a list: prefer ``Quantity([...], "mL")``.
     temperature : Quantity
         Reactor temperature (K if no units).
     mechanism : None
@@ -104,6 +105,13 @@ class CSTRSeries:
     fractions : array-like, optional
         One positive share of the total `volume` per tank. Not allowed with a
         sequence of volumes.
+
+    Attributes
+    ----------
+    n : int
+        Number of tanks (0 tanks, with `n` unchanged, for a zero volume).
+    volumes : Quantity
+        Read-only volume of each tank, in mL, in flow order.
 
     Notes
     -----
@@ -132,21 +140,20 @@ class CSTRSeries:
         if not np.isfinite(self._temperature) or self._temperature <= 0:
             msg = "temperature must be finite and > 0 K"
             raise ValueError(msg)
-        self._volumes = self._resolve_volumes()
-        self.n = len(self._volumes) if self._volumes.size else self.n
+        n = None if self.n is None else _check_n(self.n, "CSTRSeries")
+        self._volumes = self._resolve_volumes(n)
+        self.n = len(self._volumes) if self._volumes.size else n
         self._volume = float(self._volumes.sum())
 
-    def _resolve_volumes(self):
-        n = None if self.n is None else _check_n(self.n, "CSTRSeries")
+    def _resolve_volumes(self, n):
         if is_sequence(self.volume):
             if self.fractions is not None:
                 msg = "CSTRSeries: give either a list of volumes or fractions, not both"
                 raise ValueError(msg)
-            volumes = nonnegative_array(self.volume, "m^3", "volume")
-            shares = volumes
+            volumes = nonnegative_array(self.volume, "m^3", "CSTRSeries: volume")
             label = "volumes"
         else:
-            total = nonnegative(self.volume, "m^3", "volume")
+            total = nonnegative(self.volume, "m^3", "CSTRSeries: volume")
             if self.fractions is None:
                 if n is None:
                     msg = (
@@ -155,14 +162,29 @@ class CSTRSeries:
                     )
                     raise TypeError(msg)
                 return np.full(n, total / n) if total > 0 else np.array([])
-            shares = nonnegative_array(self.fractions, "", "fractions")
+            if not is_sequence(self.fractions):
+                msg = (
+                    "CSTRSeries: fractions must be a sequence, one share per tank "
+                    f"(got {self.fractions!r}; use n for equal tanks)"
+                )
+                raise TypeError(msg)
+            if total == 0:
+                msg = (
+                    "CSTRSeries: the total volume must be > 0 when fractions are given"
+                )
+                raise ValueError(msg)
+            shares = nonnegative_array(self.fractions, "", "CSTRSeries: fractions")
             volumes = total * shares / shares.sum() if shares.sum() > 0 else shares
             label = "fractions"
-        if n is not None and len(shares) != n:
-            msg = f"CSTRSeries: n={n} but {len(shares)} {label}"
+        if n is not None and len(volumes) != n:
+            msg = f"CSTRSeries: n={n} but {len(volumes)} {label}"
             raise ValueError(msg)
-        if np.any(shares <= 0) or np.any(volumes <= 0):
-            msg = f"CSTRSeries: every tank needs a volume > 0 (check the {label})"
+        empty = np.flatnonzero(volumes <= 0)
+        if empty.size:
+            msg = (
+                f"CSTRSeries: every tank needs a volume > 0; {label} at index "
+                f"{empty.tolist()} give an empty tank"
+            )
             raise ValueError(msg)
         return volumes
 
@@ -182,6 +204,9 @@ class CSTR(CSTRSeries):
     """A single stirred tank: ``CSTRSeries(1, volume, temperature)``."""
 
     def __init__(self, volume, temperature, mechanism=None):
+        if is_sequence(volume):
+            msg = "CSTR takes a single volume; use CSTRSeries for several tanks"
+            raise ValueError(msg)
         super().__init__(1, volume, temperature, mechanism)
 
 

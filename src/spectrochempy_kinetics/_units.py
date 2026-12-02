@@ -49,13 +49,11 @@ def nonnegative_array(value, unit, name):
     if hasattr(value, "to"):
         values = magnitude_array(value, unit, name)
     else:
-        values = np.array(
-            [
-                magnitude(v, unit, name)
-                for v in np.ravel(np.asarray(value, dtype=object))
-            ],
-            dtype=float,
-        )
+        items = list(value)
+        if any(is_sequence(v) for v in items):
+            msg = f"{name} must be a non-empty 1D sequence, got {value!r}"
+            raise ValueError(msg)
+        values = np.array([magnitude(v, unit, name) for v in items], dtype=float)
     if values.ndim != 1 or values.size == 0:
         msg = f"{name} must be a non-empty 1D sequence, got {value!r}"
         raise ValueError(msg)
